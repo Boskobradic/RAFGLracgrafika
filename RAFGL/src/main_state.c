@@ -108,6 +108,24 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
     player.anim_time = 0.0f;
     player.direction = 0;
 
+    // Pokušaj učitavanja enemy sprite-a
+    has_enemy = 0;
+    result = rafgl_raster_load_from_image(&enemy_sprite, "../RAFGL/res/garlic.png");
+    if (result != 0 || enemy_sprite.data == NULL) {
+        printf("WARNING: Could not load garlic.png\n");
+    } else {
+        has_enemy = 1;
+        printf("Enemy sprite loaded: %dx%d\n", enemy_sprite.width, enemy_sprite.height);
+    }
+
+    // Inicijalizacija neprijatelja
+    enemy.x = 400.0f;
+    enemy.y = 300.0f;
+    enemy.speed = 50.0f;  // Sporiji od igrača
+    enemy.size = 32.0f;   // Početna veličina
+    enemy.target_size = 32.0f;
+    enemy.scale_speed = 30.0f; // Brzina skaliranja piksela/s
+
     // Inicijalizacija particla
     for(int i = 0; i < MAX_PARTICLES; i++) {
         particles[i].active = 0;
@@ -316,14 +334,13 @@ void update_particles(float delta_time)
 {
     for(int i = 0; i < MAX_PARTICLES; i++) {
         if (particles[i].active) {
-            // Ažuriraj poziciju
             if ( particles[i].x + particles[i].vx * delta_time <= 8 ||
-                 particles[i].x + particles[i].vx * delta_time >= 705 ||
-                 particles[i].y + particles[i].vy * delta_time <= 8 ||
-                 particles[i].y + particles[i].vy * delta_time >=  465) {
+                particles[i].x + particles[i].vx * delta_time >= 705 ||
+                particles[i].y + particles[i].vy * delta_time <= 8 ||
+                particles[i].y + particles[i].vy * delta_time >=  465) {
                 particles[i].active = 0;
                 continue;
-            }
+                }
 
             particles[i].x += particles[i].vx * delta_time;
             particles[i].y += particles[i].vy * delta_time;
@@ -374,6 +391,73 @@ void draw_particles(rafgl_raster_t *raster)
     }
 }
 
+// Funkcija za crtanje skaliranog sprite-a sa transparencijom
+void draw_scaled_sprite(rafgl_raster_t *raster, rafgl_raster_t *sprite, int x, int y, float scale)
+{
+    if (sprite->data == NULL) return;
+
+    int new_width = (int)(sprite->width * scale);
+    int new_height = (int)(sprite->height * scale);
+
+    int min_x = rafgl_max_m(0, x);
+    int max_x = rafgl_min_m(raster->width, x + new_width);
+    int min_y = rafgl_max_m(0, y);
+    int max_y = rafgl_min_m(raster->height, y + new_height);
+
+    for(int yi = min_y; yi < max_y; yi++) {
+        for(int xi = min_x; xi < max_x; xi++) {
+            // Mapiranje koordinata sa scaled sprite-a na originalni
+            float u = (float)(xi - x) / new_width;
+            float v = (float)(yi - y) / new_height;
+
+            // Bilinear sampling iz originalnog sprite-a
+            rafgl_pixel_rgb_t sampled = rafgl_bilinear_sample(sprite, u, v);
+
+            // Transparentnost - preskoči skoro-bele piksele (pozadina)
+            if (sampled.r < 250 || sampled.g < 250 || sampled.b < 250) {
+                pixel_at_pm(raster, xi, yi) = sampled;
+            }
+        }
+    }
+}
+
+// Ažuriranje neprijatelja - prati igrača
+void update_enemy(float delta_time)
+{
+    if (!has_enemy) return;
+
+    // Izračunaj pravac ka igraču
+    float dx = player.x - enemy.x;
+    float dy = player.y - enemy.y;
+    float distance = sqrtf(dx * dx + dy * dy);
+
+    // Ako je blizu igrača, povećaj veličinu, inače smanji
+    if (distance < 150.0f) {
+        enemy.target_size = 64.0f; // Blizu igrača - veliki
+    } else {
+        enemy.target_size = 32.0f; // Daleko od igrača - mali
+    }
+
+    // Smooth skaliranje
+    if (enemy.size < enemy.target_size) {
+        enemy.size += enemy.scale_speed * delta_time;
+        if (enemy.size > enemy.target_size) enemy.size = enemy.target_size;
+    } else if (enemy.size > enemy.target_size) {
+        enemy.size -= enemy.scale_speed * delta_time;
+        if (enemy.size < enemy.target_size) enemy.size = enemy.target_size;
+    }
+
+    // Normalizuj pravac
+    if (distance > 1.0f) {
+        dx /= distance;
+        dy /= distance;
+
+        // Pomeri neprijatelja ka igraču
+        enemy.x += dx * enemy.speed * delta_time;
+        enemy.y += dy * enemy.speed * delta_time;
+    }
+}
+
 void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *game_data, void *args)
 {
     float new_x = player.x;
@@ -405,6 +489,9 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
 
     // Ažuriraj sve particle
     update_particles(delta_time);
+
+    // Ažuriraj neprijatelja
+    update_enemy(delta_time);
 
     // Kontrole kretanja
     if (game_data->keys_down[RAFGL_KEY_W] || game_data->keys_down[RAFGL_KEY_UP])
@@ -496,6 +583,14 @@ void main_state_render(GLFWwindow *window, void *args)
     // Nacrtaj sve particle
     draw_particles(&raster);
 
+    // Nacrtaj neprijatelja
+    if (has_enemy) {
+        float scale = enemy.size / enemy_sprite.width;
+        int enemy_draw_x = (int)(enemy.x - enemy.size / 2);
+        int enemy_draw_y = (int)(enemy.y - enemy.size / 2);
+        draw_scaled_sprite(&raster, &enemy_sprite, enemy_draw_x, enemy_draw_y, scale);
+    }
+
     // Iscrtavanje igrača ako je učitan I VIDLJIV
     if (player_visible) {
         if (has_player && player_sheet.sheet.data != NULL) {
@@ -550,6 +645,9 @@ void main_state_cleanup(GLFWwindow *window, void *args)
 
     if (has_player && player_sheet.sheet.data != NULL)
         rafgl_raster_cleanup(&player_sheet.sheet);
+
+    if (has_enemy && enemy_sprite.data != NULL)
+        rafgl_raster_cleanup(&enemy_sprite);
 
     rafgl_texture_cleanup(&tex);
 
