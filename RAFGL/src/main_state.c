@@ -14,6 +14,21 @@ static int has_enemy = 0;             // Da li je enemy sprite učitan
 static int player_visible = 1;        // Da li je igrač vidljiv
 static int night_mode = 0;            // Da li je noćni režim aktivan
 
+// Screen shake
+static float shake_intensity = 0.0f;
+static float shake_duration = 0.0f;
+static int shake_offset_x = 0;
+static int shake_offset_y = 0;
+
+// Powerup struktura
+typedef struct {
+    float x, y;
+    int active;
+    float anim_time;  // Za animaciju
+} Powerup;
+
+static Powerup powerup;
+
 // Enemy struktura
 typedef struct {
     float x, y;           // Pozicija
@@ -21,6 +36,9 @@ typedef struct {
     float size;           // Trenutna veličina (32-64)
     float target_size;    // Ciljna veličina
     float scale_speed;    // Brzina skaliranja
+    int hit;              // Da li je pogođen
+    float hit_time;       // Vreme od pogotka
+    int health;           // Životi
 } Enemy;
 
 static Enemy enemy;
@@ -45,6 +63,8 @@ typedef struct {
     int current_frame;    // Trenutni frejm animacije
     float anim_time;      // Vreme za animaciju
     int direction;        // Pravac kretanja
+    int powered_up;       // Da li ima powerup
+    float scale;          // Veličina igrača
 } Player;
 
 static Player player;
@@ -107,6 +127,8 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
     player.current_frame = 0;
     player.anim_time = 0.0f;
     player.direction = 0;
+    player.powered_up = 0;
+    player.scale = 1.0f;
 
     // Pokušaj učitavanja enemy sprite-a
     has_enemy = 0;
@@ -125,6 +147,15 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
     enemy.size = 32.0f;   // Početna veličina
     enemy.target_size = 32.0f;
     enemy.scale_speed = 30.0f; // Brzina skaliranja piksela/s
+    enemy.hit = 0;
+    enemy.hit_time = 0.0f;
+    enemy.health = 3;     // 3 pogotka za ubistvo
+
+    // Inicijalizacija powerup-a
+    powerup.active = 0;
+    powerup.x = 0;
+    powerup.y = 0;
+    powerup.anim_time = 0;
 
     // Inicijalizacija particla
     for(int i = 0; i < MAX_PARTICLES; i++) {
@@ -340,10 +371,34 @@ void update_particles(float delta_time)
                 particles[i].y + particles[i].vy * delta_time >=  465) {
                 particles[i].active = 0;
                 continue;
-                }
+            }
 
             particles[i].x += particles[i].vx * delta_time;
             particles[i].y += particles[i].vy * delta_time;
+
+            // Provera kolizije sa neprijateljem
+            if (has_enemy && enemy.health > 0) {
+                float dx = particles[i].x - enemy.x;
+                float dy = particles[i].y - enemy.y;
+                float distance = sqrtf(dx * dx + dy * dy);
+
+                if (distance < enemy.size / 2) {
+                    // Pogodak!
+                    particles[i].active = 0;
+                    enemy.hit = 1;
+                    enemy.hit_time = 0.3f; // 0.3 sekunde crveno
+                    enemy.health--;
+
+                    if (enemy.health <= 0) {
+                        // Enemy je mrtav - spawn powerup
+                        powerup.x = enemy.x;
+                        powerup.y = enemy.y;
+                        powerup.active = 1;
+                        powerup.anim_time = 0;
+                    }
+                    continue;
+                }
+            }
 
             // Smanji vreme života
             particles[i].lifetime -= delta_time;
@@ -426,10 +481,35 @@ void update_enemy(float delta_time)
 {
     if (!has_enemy) return;
 
+    // Ažuriraj hit efekat
+    if (enemy.hit) {
+        enemy.hit_time -= delta_time;
+        if (enemy.hit_time <= 0) {
+            enemy.hit = 0;
+        }
+    }
+
+    // Ako je mrtav, ne radi ništa
+    if (enemy.health <= 0) return;
+
     // Izračunaj pravac ka igraču
     float dx = player.x - enemy.x;
     float dy = player.y - enemy.y;
     float distance = sqrtf(dx * dx + dy * dy);
+
+    // Provera kolizije sa igračem
+    float collision_distance = (enemy.size + player_sheet.frame_width * player.scale) / 2;
+    if (distance < collision_distance) {
+        // Kolizija sa igračem - screenshake!
+        shake_intensity = 10.0f;
+        shake_duration = 0.3f;
+
+        // Respawn enemy-a na drugoj poziciji
+        enemy.x = 600.0f;
+        enemy.y = 200.0f;
+        enemy.health = 3;
+        return;
+    }
 
     // Ako je blizu igrača, povećaj veličinu, inače smanji
     if (distance < 150.0f) {
@@ -455,6 +535,23 @@ void update_enemy(float delta_time)
         // Pomeri neprijatelja ka igraču
         enemy.x += dx * enemy.speed * delta_time;
         enemy.y += dy * enemy.speed * delta_time;
+    }
+}
+
+// Ažuriranje screen shake-a
+void update_screen_shake(float delta_time)
+{
+    if (shake_duration > 0) {
+        shake_duration -= delta_time;
+
+        // Random offset
+        shake_offset_x = (rand() % (int)(shake_intensity * 2)) - shake_intensity;
+        shake_offset_y = (rand() % (int)(shake_intensity * 2)) - shake_intensity;
+
+        if (shake_duration <= 0) {
+            shake_offset_x = 0;
+            shake_offset_y = 0;
+        }
     }
 }
 
@@ -493,6 +590,27 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
     // Ažuriraj neprijatelja
     update_enemy(delta_time);
 
+    // Ažuriraj screen shake
+    update_screen_shake(delta_time);
+
+    // Ažuriraj powerup animaciju
+    if (powerup.active) {
+        powerup.anim_time += delta_time * 3.0f; // Brzina rotacije
+
+        // Provera kolizije sa igračem
+        float dx = player.x - powerup.x;
+        float dy = player.y - powerup.y;
+        float distance = sqrtf(dx * dx + dy * dy);
+
+        if (distance < 30.0f) {
+            // Pokupio powerup!
+            powerup.active = 0;
+            player.powered_up = 1;
+            player.scale = 1.5f; // Veći igrač
+            player.speed = 120.0f; // Brži igrač
+        }
+    }
+
     // Kontrole kretanja
     if (game_data->keys_down[RAFGL_KEY_W] || game_data->keys_down[RAFGL_KEY_UP])
     {
@@ -524,7 +642,8 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
         int player_center_x = (int)(new_x + player_sheet.frame_width / 2);
         int player_center_y = (int)(new_y + player_sheet.frame_height / 2);
 
-        if (is_walkable(player_center_x, player_center_y) || is_on_yellow(player_center_x, player_center_y))
+        // Ako igrač ima powerup, može svuda da hoda
+        if (player.powered_up || is_walkable(player_center_x, player_center_y) || is_on_yellow(player_center_x, player_center_y))
         {
             player.x = new_x;
             player.y = new_y;
@@ -583,37 +702,109 @@ void main_state_render(GLFWwindow *window, void *args)
     // Nacrtaj sve particle
     draw_particles(&raster);
 
+    // Nacrtaj powerup ako je aktivan
+    if (powerup.active) {
+        // Rotacija - koristi sin za bounce efekat
+        float bounce = sinf(powerup.anim_time) * 3.0f;
+        int powerup_size = 8;
+
+        // Nacrtaj powerup kao mali beli luk
+        if (has_enemy && enemy_sprite.data != NULL) {
+            float scale = (float)powerup_size / enemy_sprite.width;
+            int powerup_draw_x = (int)(powerup.x - powerup_size / 2);
+            int powerup_draw_y = (int)(powerup.y - powerup_size / 2 + bounce);
+            draw_scaled_sprite(&raster, &enemy_sprite, powerup_draw_x, powerup_draw_y, scale);
+        } else {
+            // Fallback - žuti kvadrat
+            rafgl_raster_draw_rectangle(&raster,
+                                       (int)(powerup.x - powerup_size / 2),
+                                       (int)(powerup.y - powerup_size / 2 + bounce),
+                                       powerup_size, powerup_size,
+                                       rafgl_RGB(255, 255, 0));
+        }
+    }
+
     // Nacrtaj neprijatelja
-    if (has_enemy) {
+    if (has_enemy && enemy.health > 0) {
         float scale = enemy.size / enemy_sprite.width;
         int enemy_draw_x = (int)(enemy.x - enemy.size / 2);
         int enemy_draw_y = (int)(enemy.y - enemy.size / 2);
-        draw_scaled_sprite(&raster, &enemy_sprite, enemy_draw_x, enemy_draw_y, scale);
+
+        // Ako je pogođen, promeni privremeno na crvenu boju
+        if (enemy.hit) {
+            // Kreira se privremeni crveni raster
+            rafgl_raster_t red_enemy;
+            rafgl_raster_init(&red_enemy, enemy_sprite.width, enemy_sprite.height);
+
+            for(int y = 0; y < enemy_sprite.height; y++) {
+                for(int x = 0; x < enemy_sprite.width; x++) {
+                    rafgl_pixel_rgb_t orig = pixel_at_m(enemy_sprite, x, y);
+                    rafgl_pixel_rgb_t red;
+                    red.r = rafgl_min_m(255, orig.r + 100);
+                    red.g = rafgl_max_m(0, orig.g - 50);
+                    red.b = rafgl_max_m(0, orig.b - 50);
+                    red.a = orig.a;
+                    pixel_at_m(red_enemy, x, y) = red;
+                }
+            }
+
+            draw_scaled_sprite(&raster, &red_enemy, enemy_draw_x, enemy_draw_y, scale);
+            rafgl_raster_cleanup(&red_enemy);
+        } else {
+            draw_scaled_sprite(&raster, &enemy_sprite, enemy_draw_x, enemy_draw_y, scale);
+        }
     }
 
-    // Iscrtavanje igrača ako je učitan I VIDLJIV
+    // Iscrtavanje igrača ako je učitan I VIDLJIV (sa screen shake offsetom)
     if (player_visible) {
         if (has_player && player_sheet.sheet.data != NULL) {
             int sprite_x = player.current_frame;
             int sprite_y = player.direction;
 
-            // Koristi custom funkciju sa transparencijom umesto standardne
-            draw_sprite_with_transparency(&raster, &player_sheet,
-                                         sprite_x, sprite_y,
-                                         (int)player.x, (int)player.y);
+            // Ako ima powerup, skaliraj sprite
+            if (player.powered_up) {
+                // Kreiraj skalirani sprite
+                int scaled_width = (int)(player_sheet.frame_width * player.scale);
+                int scaled_height = (int)(player_sheet.frame_height * player.scale);
+
+                rafgl_raster_t temp_sprite;
+                rafgl_raster_init(&temp_sprite, player_sheet.frame_width, player_sheet.frame_height);
+
+                // Kopiraj trenutni frame
+                for(int y = 0; y < player_sheet.frame_height; y++) {
+                    for(int x = 0; x < player_sheet.frame_width; x++) {
+                        pixel_at_m(temp_sprite, x, y) = pixel_at_m(player_sheet.sheet,
+                            sprite_x * player_sheet.frame_width + x,
+                            sprite_y * player_sheet.frame_height + y);
+                    }
+                }
+
+                draw_scaled_sprite(&raster, &temp_sprite,
+                                  (int)player.x + shake_offset_x,
+                                  (int)player.y + shake_offset_y,
+                                  player.scale);
+                rafgl_raster_cleanup(&temp_sprite);
+            } else {
+                // Normalno crtanje
+                draw_sprite_with_transparency(&raster, &player_sheet,
+                                             sprite_x, sprite_y,
+                                             (int)player.x + shake_offset_x,
+                                             (int)player.y + shake_offset_y);
+            }
         } else {
             // Ako nema sprite-a, nacrtaj kvadrat kao placeholder
-            rafgl_raster_draw_rectangle(&raster, (int)player.x, (int)player.y,
+            rafgl_raster_draw_rectangle(&raster,
+                                        (int)player.x + shake_offset_x,
+                                        (int)player.y + shake_offset_y,
                                         32, 32, rafgl_RGB(255, 0, 0));
         }
     }
 
     // Prikaz kontrola
     char info_text[128];
-    sprintf(info_text, "WASD - Move | SPACE - Shoot | N - Night | Pos: %.0f, %.0f | %s | %s",
-            player.x, player.y,
-            player_visible ? "VISIBLE" : "HIDDEN",
-            night_mode ? "NIGHT" : "DAY");
+    sprintf(info_text, "WASD - Move | SPACE - Shoot | N - Night | HP: %d | %s",
+            enemy.health,
+            player.powered_up ? "POWERED UP!" : "Normal");
     rafgl_raster_draw_string(&raster, info_text, 10, 10,
                             rafgl_RGB(255, 255, 255), RAFGL_FONT_SMALL);
 
