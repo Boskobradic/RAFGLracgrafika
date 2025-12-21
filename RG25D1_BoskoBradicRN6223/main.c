@@ -10,7 +10,7 @@
 
 #include <game_constants.h>
 #include <main_state.h>
-
+/*RG25D1_BoškoBradićRN6223*/
 int main(int argc, char *argv[])
 {
 
